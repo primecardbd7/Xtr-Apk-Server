@@ -112,6 +112,7 @@ jobs:
           use_bg_audio = bool(data.get('use_bg_audio', False))
 
           enable_downloads = use_storage or use_file_download
+          has_custom_splash = (splash_b64 != 'null' and len(splash_b64) > 20)
 
           native_css = "<style> * { -webkit-tap-highlight-color: transparent !important; -webkit-user-select: none !important; user-select: none !important; } input, textarea { -webkit-user-select: auto !important; user-select: auto !important; } </style>"
 
@@ -318,13 +319,9 @@ jobs:
                   config = config.replace('</widget>', '    <icon src="res/icon.png" />\n</widget>')
               except Exception: pass
 
-          if splash_b64 != 'null':
-              try:
-                  with open('xtrapp/res/splash.png', 'wb') as f:
-                      f.write(decode_b64_safe(splash_b64))
-                  splash_xml = '    <preference name="AndroidWindowSplashScreenAnimatedIcon" value="res/splash.png" />\n    <preference name="AndroidWindowSplashScreenBackground" value="#121212" />\n    <preference name="SplashScreenDelay" value="3000" />\n'
-                  config = config.replace('</widget>', splash_xml + '</widget>')
-              except Exception: pass
+          # 🚨 গোল বৃত্ত করা সিস্টেম স্প্ল্যাশ না রেখে স্প্ল্যাশ ডিলে ০ করা হলো, যাতে সরাসরি আমাদের ফুল-স্ক্রিন স্প্ল্যাশ দেখায়
+          if has_custom_splash:
+              config = config.replace('</widget>', '    <preference name="SplashScreenDelay" value="0" />\n    <preference name="AndroidWindowSplashScreenBackground" value="#121212" />\n</widget>')
 
           if use_fullscreen:
               config = config.replace('</widget>', '    <preference name="Fullscreen" value="true" />\n</widget>')
@@ -348,6 +345,20 @@ jobs:
               f.write(config)
 
           subprocess.run(['cordova', 'prepare', 'android'], cwd='xtrapp', check=True)
+
+          # 🚨 ফুল-স্ক্রিন স্প্ল্যাশ ইমেজ সরাসরি res/drawable/xtr_splash_full তে সেভ করা হচ্ছে
+          splash_injected = False
+          if has_custom_splash:
+              try:
+                  splash_bytes = decode_b64_safe(splash_b64)
+                  ext = '.png' if splash_bytes[:4] == b'\x89PNG' else '.jpg'
+                  drawable_dir = 'xtrapp/platforms/android/app/src/main/res/drawable'
+                  os.makedirs(drawable_dir, exist_ok=True)
+                  with open(os.path.join(drawable_dir, 'xtr_splash_full' + ext), 'wb') as sf:
+                      sf.write(splash_bytes)
+                  splash_injected = True
+              except Exception:
+                  splash_injected = False
 
           manifest_files = glob.glob('xtrapp/platforms/android/app/src/main/AndroidManifest.xml')
           if manifest_files:
@@ -431,8 +442,51 @@ jobs:
                   requestXtrPermissions({str(use_cam).lower()}, {str(use_mic).lower()}, {str(use_storage).lower()}, {str(use_loc).lower()}, {str(use_notif).lower()});
                   """
 
-              if pre_load_inject and 'loadUrl(launchUrl);' in java_content:
-                  java_content = java_content.replace('loadUrl(launchUrl);', pre_load_inject + '\n        loadUrl(launchUrl);')
+              post_load_inject = ""
+              if splash_injected:
+                  post_load_inject += r"""
+                  try {
+                      final android.view.ViewGroup rootContent = (android.view.ViewGroup) findViewById(android.R.id.content);
+                      if (rootContent != null) {
+                          int splashResId = getResources().getIdentifier("xtr_splash_full", "drawable", getPackageName());
+                          if (splashResId != 0) {
+                              final android.widget.ImageView splashIv = new android.widget.ImageView(this);
+                              splashIv.setImageResource(splashResId);
+                              splashIv.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+                              splashIv.setBackgroundColor(android.graphics.Color.parseColor("#121212"));
+                              splashIv.setClickable(true);
+                              splashIv.setFocusable(true);
+                              android.widget.FrameLayout.LayoutParams splashLp = new android.widget.FrameLayout.LayoutParams(
+                                      android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                      android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                              );
+                              rootContent.addView(splashIv, splashLp);
+                              splashIv.bringToFront();
+
+                              new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                                  @Override
+                                  public void run() {
+                                      splashIv.animate()
+                                              .alpha(0f)
+                                              .setDuration(400)
+                                              .withEndAction(new Runnable() {
+                                                  @Override
+                                                  public void run() {
+                                                      try {
+                                                          rootContent.removeView(splashIv);
+                                                      } catch (Exception ignored) {}
+                                                  }
+                                              })
+                                              .start();
+                                  }
+                              }, 2600);
+                          }
+                      }
+                  } catch (Exception ignored) {}
+                  """
+
+              if 'loadUrl(launchUrl);' in java_content:
+                  java_content = java_content.replace('loadUrl(launchUrl);', pre_load_inject + '\n        loadUrl(launchUrl);\n' + post_load_inject)
 
               if enable_downloads or use_cam or use_mic or use_storage or use_loc or use_notif:
                   helper_methods = r"""

@@ -273,7 +273,8 @@ jobs:
               setInterval(_checkNet, 3000);
               """
 
-          permission_script = """<script>document.addEventListener('deviceready', function() { if(window.StatusBar) { """ + status_script + """ } if (""" + notif_str + """) { setTimeout(function() { if (window.cordova && cordova.plugins && cordova.plugins.notification) { cordova.plugins.notification.local.requestPermission(function(granted) {}); } }, 1200); } """ + back_script + download_script + offline_script + """ }, false);</script>"""
+          splash_defer_str = 'true' if has_custom_splash else 'false'
+          permission_script = """<script>window._xtrApplyStatusBar = function() { if(window.StatusBar) { """ + status_script + """ } }; document.addEventListener('deviceready', function() { if (!""" + splash_defer_str + """) { window._xtrApplyStatusBar(); } if (""" + notif_str + """) { setTimeout(function() { if (window.cordova && cordova.plugins && cordova.plugins.notification) { cordova.plugins.notification.local.requestPermission(function(granted) {}); } }, """ + ("3000" if has_custom_splash else "1200") + """); } """ + back_script + download_script + offline_script + """ }, false);</script>"""
           
           if '</body>' in html_data.lower():
               html_data = re.sub(r'</body>', lambda m: offline_dom + permission_script + '\n</body>', html_data, count=1, flags=re.IGNORECASE)
@@ -319,9 +320,14 @@ jobs:
                   config = config.replace('</widget>', '    <icon src="res/icon.png" />\n</widget>')
               except Exception: pass
 
-          # 🚨 গোল বৃত্ত করা সিস্টেম স্প্ল্যাশ না রেখে স্প্ল্যাশ ডিলে ০ করা হলো, যাতে সরাসরি আমাদের ফুল-স্ক্রিন স্প্ল্যাশ দেখায়
+          # 🚨 Cordova ডিফল্ট রোবট আইকন লুকিয়ে রাখতে 1x1 স্বচ্ছ PNG ব্যবহার করা হচ্ছে
           if has_custom_splash:
-              config = config.replace('</widget>', '    <preference name="SplashScreenDelay" value="0" />\n    <preference name="AndroidWindowSplashScreenBackground" value="#121212" />\n</widget>')
+              transparent_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+              with open('xtrapp/res/transparent_splash.png', 'wb') as tf:
+                  tf.write(base64.b64decode(transparent_png_b64))
+              config = config.replace('</widget>', '    <preference name="AndroidWindowSplashScreenAnimatedIcon" value="res/transparent_splash.png" />\n    <preference name="AndroidWindowSplashScreenBackground" value="#000000" />\n    <preference name="SplashScreenDelay" value="0" />\n</widget>')
+          elif icon_b64 != 'null':
+              config = config.replace('</widget>', '    <preference name="AndroidWindowSplashScreenAnimatedIcon" value="res/icon.png" />\n    <preference name="AndroidWindowSplashScreenBackground" value="#121212" />\n    <preference name="SplashScreenDelay" value="0" />\n</widget>')
 
           if use_fullscreen:
               config = config.replace('</widget>', '    <preference name="Fullscreen" value="true" />\n</widget>')
@@ -437,15 +443,40 @@ jobs:
                       });
                   }
                   """
-              if use_cam or use_mic or use_storage or use_loc or use_notif:
+              if (not splash_injected) and (use_cam or use_mic or use_storage or use_loc or use_notif):
                   pre_load_inject += f"""
                   requestXtrPermissions({str(use_cam).lower()}, {str(use_mic).lower()}, {str(use_storage).lower()}, {str(use_loc).lower()}, {str(use_notif).lower()});
                   """
 
               post_load_inject = ""
               if splash_injected:
+                  post_load_inject += f"""
+                  final boolean xtrUseFullscreen = {str(use_fullscreen).lower()};
+                  final boolean xtrUseCam = {str(use_cam).lower()};
+                  final boolean xtrUseMic = {str(use_mic).lower()};
+                  final boolean xtrUseStorage = {str(use_storage).lower()};
+                  final boolean xtrUseLoc = {str(use_loc).lower()};
+                  final boolean xtrUseNotif = {str(use_notif).lower()};
+                  """
                   post_load_inject += r"""
                   try {
+                      final android.view.Window splashWin = getWindow();
+                      final int origSysUi = splashWin.getDecorView().getSystemUiVisibility();
+                      if (android.os.Build.VERSION.SDK_INT >= 28) {
+                          android.view.WindowManager.LayoutParams wlp = splashWin.getAttributes();
+                          wlp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                          splashWin.setAttributes(wlp);
+                      }
+                      splashWin.addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                      splashWin.getDecorView().setSystemUiVisibility(
+                              android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                              | android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                              | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                              | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                              | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                              | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                      );
+
                       final android.view.ViewGroup rootContent = (android.view.ViewGroup) findViewById(android.R.id.content);
                       if (rootContent != null) {
                           int splashResId = getResources().getIdentifier("xtr_splash_full", "drawable", getPackageName());
@@ -453,7 +484,7 @@ jobs:
                               final android.widget.ImageView splashIv = new android.widget.ImageView(this);
                               splashIv.setImageResource(splashResId);
                               splashIv.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
-                              splashIv.setBackgroundColor(android.graphics.Color.parseColor("#121212"));
+                              splashIv.setBackgroundColor(android.graphics.Color.parseColor("#000000"));
                               splashIv.setClickable(true);
                               splashIv.setFocusable(true);
                               android.widget.FrameLayout.LayoutParams splashLp = new android.widget.FrameLayout.LayoutParams(
@@ -466,6 +497,16 @@ jobs:
                               new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
                                   @Override
                                   public void run() {
+                                      try {
+                                          if (!xtrUseFullscreen) {
+                                              splashWin.clearFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                                              splashWin.getDecorView().setSystemUiVisibility(origSysUi);
+                                          }
+                                          if (appView != null && appView.getView() instanceof android.webkit.WebView) {
+                                              ((android.webkit.WebView) appView.getView()).evaluateJavascript("if(window._xtrApplyStatusBar)window._xtrApplyStatusBar();", null);
+                                          }
+                                      } catch (Exception ignored) {}
+
                                       splashIv.animate()
                                               .alpha(0f)
                                               .setDuration(400)
@@ -475,6 +516,9 @@ jobs:
                                                       try {
                                                           rootContent.removeView(splashIv);
                                                       } catch (Exception ignored) {}
+                                                      if (xtrUseCam || xtrUseMic || xtrUseStorage || xtrUseLoc || xtrUseNotif) {
+                                                          requestXtrPermissions(xtrUseCam, xtrUseMic, xtrUseStorage, xtrUseLoc, xtrUseNotif);
+                                                      }
                                                   }
                                               })
                                               .start();
